@@ -1,0 +1,286 @@
+//@version=6
+indicator("MACD V12 | Multi-timeframe swing monitor", shorttitle="V12 MTF", overlay=true, dynamic_requests=true, max_labels_count=500)
+// Standard time charts, US equities, regular session. Indicator only.
+// Each source runs its own history. The paper ledger advances in daily context.
+if not chart.is_standard
+    runtime.error("Switch to standard candles or bars.")
+groupD = "Daily setup"
+weekly = input.bool(true, "Require rising prior week", group=groupD)
+guard = input.bool(true, "Use downside filter",group=groupD)
+bench = input.symbol("AMEX:SPY","Market",group=groupD)
+mode = input.string("Balanced","Sensitivity",options=["Aggressive","Balanced","Conservative"],group=groupD)
+allowTrend = input.bool(true,"Allow trend pullbacks",group=groupD)
+custom = input.bool(false,"Override preset percentages",group=groupD)
+deepInput = input.float(10,"Custom bottom decline (%)",minval=1,maxval=95,group=groupD)
+shallowInput = input.float(3,"Custom pullback decline (%)",minval=0.1,maxval=90,group=groupD)
+capInput = input.float(4,"Custom ATR ceiling (%)",minval=0.1,group=groupD)
+fast = mode == "Aggressive"
+strict = mode == "Conservative"
+dip = custom ? deepInput : fast ? 8.0 : strict ? 15.0 : 10.0
+floorDD = custom ? shallowInput : fast ? 2.0 : strict ? 5.0 : 3.0
+cap = custom ? capInput : fast ? 5.0 : strict ? 3.0 : 4.0
+if floorDD >= dip
+    runtime.error("Pullback threshold must be below the bottom threshold.")
+groupP = "Daily paper position"
+start = input.time(timestamp("01 Jan 2022 00:00 +0000"),"First signal date",group=groupP)
+term = input.int(63,"Sessions",options=[21,63,126,252],group=groupP)
+fade = input.bool(false,"Exit after two weekly declines",group=groupP)
+protect = input.bool(true,"Fixed ATR stop",group=groupP)
+mult = input.float(2,"ATR distance",minval=0.1,maxval=10,group=groupP)
+panel = input.bool(true,"Dashboard")
+hints = input.bool(true,"Show watch and early markers")
+timing = input.bool(true,"Show first 1H alignment per swing")
+lineOn = input.bool(true,"Show paper stop after daily confirmation")
+sym = ticker.modify(syminfo.tickerid, session = session.regular)
+secs = timeframe.in_seconds()
+dailyView = secs <= 86400
+hourView = secs <= 3600
+// Never select a source candle beyond the chart bar or the live clock.
+cutoff = math.min(time_close,timenow)
+momentum() =>
+    [m,s,h] = ta.macd(close,12,26,9)
+    [time_close,time_close[1],h,h[1],h[2]]
+snapshot(simple string tf) =>
+    [tc,tp,a,b,c] = request.security(sym,tf,momentum(),lookahead=barmerge.lookahead_off)
+    nowDone = tc <= cutoff
+    priorDone = tp <= cutoff
+    [nowDone ? a : priorDone ? b : na, nowDone ? b : priorDone ? c : na, nowDone ? tc : priorDone ? tp : na]
+[mo,mo0,mt] = snapshot("M")
+[w,w0,wt] = snapshot("W")
+[d,d0,dt] = snapshot("D")
+[f,f0,ft] = snapshot("240")
+[u,u0,ut] = snapshot("60")
+priorWeeks() =>
+    [m,s,h] = ta.macd(close,12,26,9)
+    [h[1],h[2],h[3]]
+dailyEngine() =>
+    [w1,w2,w3] = request.security(sym,"W",priorWeeks(),lookahead=barmerge.lookahead_on)
+    [b,be,b20] = request.security(bench,"D",[close,ta.ema(close,200),close[20]],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off)
+    [m,s,h] = ta.macd(close,12,26,9)
+    atr = ta.atr(14)
+    avg = ta.ema(close,20)
+    dd = 100*(1-close/ta.highest(high,252))
+    ready = bar_index >= 251 and not na(w3) and not na(atr) and close > 0
+    up = w1 > w2
+    down = w1 < w2 and w2 < w3
+    dataOK = not na(b20) and not na(b) and not na(be)
+    volOK = atr/close*100 <= cap
+    marketOK = dataOK and (b > be or close/close[20] >= b/b20)
+    risk = volOK and marketOK
+    slow = ta.ema(close,200)
+    trend = close > slow and slow > slow[20] and close > avg
+    deep = dd >= dip
+    pull = allowTrend and dd >= floorDD and not deep
+    zone = deep or pull
+    rising = h > h[1] and (fast or h[1] > h[2]) and (not strict or h > 0)
+    breakout = close > high[1]
+    watch = ready and zone and h < 0 and h > h[1]
+    early = watch and h[1] > h[2] and breakout
+    quality = h > 0 and close > avg and up
+    dist = math.max(1,math.round(atr*mult/syminfo.mintick))*syminfo.mintick
+    // Display every failed test for the relevant depth range.
+    string why = ""
+    if not ready or time < start
+        why := not ready ? "Warmup" : "Before start"
+    else
+        if not zone
+            why += "Depth  "
+        if not deep and allowTrend
+            if close <= slow
+                why += "Below 200  "
+            if slow <= slow[20]
+                why += "200 slope  "
+            if close <= avg
+                why += "Below 20  "
+        if not rising
+            why += "MACD  "
+        if not breakout
+            why += "Prev high  "
+        if weekly and not up
+            why += "Week  "
+        if guard and not volOK
+            why += "ATR  "
+        if guard and not marketOK
+            why += dataOK ? "Market + RS  " : "No data  "
+        if protect and dist >= close
+            why += "Stop  "
+    setup = ready and time >= start and zone and (deep or trend) and rising and breakout and (not weekly or up) and (not guard or risk) and (not protect or dist < close)
+    var bool pending = false
+    var bool strong = false
+    var int age = 0
+    var float distance = na
+    var float stop = na
+    var int lastEvent = 0
+    var int eventDate = na
+    int code = 0
+    if pending
+        pending := false
+        age := 1
+        stop := protect ? open-distance : na
+    else if age > 0
+        age += 1
+    if age > 0
+        if (protect and low <= stop) or age >= term or (fade and down)
+            code := protect and low <= stop ? -1 : -2
+            age := 0
+            stop := na
+        else if quality and not strong
+            code := 5
+            strong := true
+    else if time >= start
+        if setup and not setup[1]
+            pending := true
+            strong := quality
+            distance := dist
+            code := deep ? (quality ? 4 : 3) : (quality ? 7 : 6)
+        else if early and not early[1]
+            code := 2
+        else if watch and not watch[1] and not early
+            code := 1
+    if code != 0
+        lastEvent := code
+        eventDate := time_close
+    int state = not ready ? -1 : time < start ? -2 : pending ? 3 : age > 0 ? 4 : early ? 2 : watch ? 1 : 0
+    if pending
+        why := "Queued"
+    else if age > 0
+        why := "Position open"
+    else if code < 0
+        why := "Exit today"
+    else if setup
+        why := "Needs reset"
+    [time_close,time_close[1],code,code[1],state,state[1],age,age[1],stop,stop[1],dd,dd[1],risk,risk[1],up,up[1],lastEvent,lastEvent[1],eventDate,eventDate[1],why,why[1]]
+[tcD,tpD,ec,ep,sc,sp,ac,ap,lc,lp,dc,dp,rc,rp,wc,wp,vc,vp,xc,xp,yc,yp] = request.security(sym,"D",dailyEngine(),lookahead=barmerge.lookahead_off)
+done = tcD <= cutoff
+stamp = done ? tcD : tpD
+ev = done ? ec : ep
+state = done ? sc : sp
+age = done ? ac : ap
+stop = done ? lc : lp
+decline = done ? dc : dp
+riskOK = done ? rc : rp
+weekOK = done ? wc : wp
+last = done ? vc : vp
+whenLast = done ? xc : xp
+fresh = dailyView and barstate.isconfirmed and not na(stamp[1]) and stamp > stamp[1]
+buy = fresh and (ev == 3 or ev == 6)
+strongBuy = fresh and (ev == 4 or ev == 7)
+upgrade = fresh and ev == 5
+exitNow = fresh and ev < 0
+// Timing is informational. Only charts up to 1H can represent each hourly transition.
+fourUp = f > f0
+hourUp = u > 0 and u > u0
+var bool used = true
+if buy or strongBuy
+    used := false
+if exitNow
+    used := true
+active = state == 3 or state == 4
+aligned = hourView and barstate.isconfirmed and active and not buy and not strongBuy and ut > ut[1] and fourUp and hourUp and not used
+if aligned
+    used := true
+plotshape(hints and fresh and ev == 1,"Watch",shape.circle,location.belowbar,color.yellow,size=size.tiny)
+plotshape(hints and fresh and ev == 2,"Early",shape.triangleup,location.belowbar,color.orange,size=size.tiny)
+plotshape(fresh and ev == 3,"Bottom",shape.labelup,location.belowbar,#087E73,text="BASE",textcolor=color.white,size=size.tiny)
+plotshape(fresh and ev == 4,"Strong bottom",shape.labelup,location.belowbar,#087E73,text="BASE+",textcolor=color.white,size=size.tiny)
+plotshape(fresh and ev == 6,"Continuation",shape.labelup,location.belowbar,#2668CB,text="PULL",textcolor=color.white,size=size.tiny)
+plotshape(fresh and ev == 7,"Strong continuation",shape.labelup,location.belowbar,#2668CB,text="PULL+",textcolor=color.white,size=size.tiny)
+plotshape(upgrade,"Upgrade",shape.diamond,location.abovebar,#488BFF,size=size.tiny)
+plotshape(exitNow,"Daily exit",shape.labeldown,location.abovebar,#B63750,text="EXIT",textcolor=color.white,size=size.tiny)
+plotshape(timing and aligned,"1H alignment",shape.triangleup,location.belowbar,#35D1DB,text="1H",textcolor=#35D1DB,size=size.tiny)
+plot(lineOn and dailyView ? stop : na,"Last daily stop",color=#CA5365,style=plot.style_linebr)
+eventName(int n) =>
+    switch n
+        -2 => "EXIT"
+        -1 => "STOP"
+        1 => "WATCH"
+        2 => "EARLY"
+        3 => "BASE"
+        4 => "BASE+"
+        5 => "UPGRADE"
+        6 => "PULL"
+        7 => "PULL+"
+        => "None"
+// Scan every daily close inside a larger bar. Separate entries and exits.
+// Rollback on an open chart bar recreates the labels from the day's array.
+dayEvents() =>
+    [t0,t1,e0,e1,s0,s1,a0,a1,l0,l1,d0x,d1x,r0,r1,w0x,w1x,v0,v1,x0,x1,y0,y1] = dailyEngine()
+    [t0,e0]
+if not dailyView
+    [times,events] = request.security_lower_tf(sym,"D",dayEvents())
+    string below = ""
+    string above = ""
+    string notes = ""
+    int key = 0
+    for [i,n] in events
+        ts = array.get(times,i)
+        if ts <= cutoff and n != 0 and (hints or n < 0 or n >= 3)
+            item = str.format_time(ts,"dd MMM",syminfo.timezone)+" "+eventName(n)
+            if n < 0
+                above += (above == "" ? "" : "\n")+item
+            else if n == 3 or n == 4 or n == 6 or n == 7
+                below += (below == "" ? "" : "\n")+item
+                key := n
+            else
+                notes += (notes == "" ? "" : "\n")+item
+    if above != ""
+        label.new(bar_index,high,above,yloc=yloc.abovebar,style=label.style_label_down,color=#A43149,textcolor=color.white,size=size.tiny)
+    if below != ""
+        label.new(bar_index,low,below,yloc=yloc.belowbar,style=label.style_label_up,color=key >= 6 ? #2668CB : #087E73,textcolor=color.white,size=size.tiny,tooltip=below+(notes == "" ? "" : "\n"+notes))
+    else if notes != ""
+        label.new(bar_index,low,"•",yloc=yloc.belowbar,style=label.style_none,textcolor=#FFBD48,size=size.normal,tooltip=notes)
+// Daily alert conditions require a daily or intraday chart.
+alertcondition(fresh and (ev == 3 or ev == 4),"Bottom only","{{ticker}} | Daily BASE setup")
+alertcondition(fresh and (ev == 6 or ev == 7),"Continuation only","{{ticker}} | Daily PULL setup")
+alertcondition(buy or strongBuy,"Daily setup","{{ticker}} | New daily paper setup")
+alertcondition(strongBuy,"Strong setup only","{{ticker}} | Strong daily paper setup")
+alertcondition(upgrade,"Upgrade only","{{ticker}} | Momentum upgrade, no new entry")
+alertcondition(exitNow,"Daily exit","{{ticker}} | Daily paper exit confirmed")
+alertcondition(aligned,"1H alignment","{{ticker}} | First 1H and 4H alignment during the daily swing")
+ink = #111E30
+muted = #23354C
+good = #10675C
+bad = #813B4D
+warm = #825923
+var table board = table.new(position.top_right,3,13,border_width=1,border_color=#344459)
+cell(int col,int row,string txt,color bg) =>
+    table.cell(board,col,row,txt,bgcolor=bg,text_color=#F2F7FF,text_size=size.small)
+lineRow(int n,string name,float v,float old) =>
+    missing = na(v) or na(old)
+    cell(0,n,name,ink)
+    cell(1,n,missing ? "N/A" : v > 0 ? "Bullish" : v < 0 ? "Bearish" : "Flat",missing or v == 0 ? muted : v > 0 ? good : bad)
+    cell(2,n,missing ? "N/A" : v > old ? (v < 0 ? "Recovering" : "Expanding") : v < old ? "Weakening" : "Flat",missing or v == old ? muted : v > old ? good : warm)
+if barstate.isfirst
+    table.merge_cells(board,1,11,2,11)
+    table.merge_cells(board,1,12,2,12)
+if panel and barstate.islast
+    cell(0,0,"V12",#225395)
+    cell(1,0,"MACD hist",muted)
+    cell(2,0,"Closed bars",muted)
+    lineRow(1,"1M",mo,mo0)
+    lineRow(2,"1W",w,w0)
+    lineRow(3,"1D",d,d0)
+    lineRow(4,"4H",f,f0)
+    lineRow(5,"1H",u,u0)
+    status = na(state) ? "N/A" : state == -1 ? "Warmup" : state == -2 ? "Inactive" : state == 3 ? "Next open" : state == 4 ? "Hold "+str.tostring(age) : state == 2 ? "Early" : state == 1 ? "Watch" : "Wait"
+    cell(0,6,"Daily",ink)
+    cell(1,6,status,active ? good : muted)
+    cell(2,6,na(stamp) ? "N/A" : str.format_time(stamp,"dd MMM yy",syminfo.timezone),muted)
+    cell(0,7,"Filters",ink)
+    cell(1,7,not weekly ? "W off" : weekOK ? "W pass" : "W block",not weekly ? muted : weekOK ? good : warm)
+    cell(2,7,not guard ? "Risk off" : riskOK ? "Risk pass" : "Risk block",not guard ? muted : riskOK ? good : bad)
+    cell(0,8,"Off high",ink)
+    cell(1,8,na(decline) ? "N/A" : str.tostring(decline,"#.0")+"%",muted)
+    cell(2,8,na(stop) ? "No stop" : "S "+str.tostring(stop,format.mintick),muted)
+    labelText = eventName(last)
+    cell(0,9,"Last",ink)
+    cell(1,9,labelText,muted)
+    cell(2,9,na(whenLast) ? "—" : str.format_time(whenLast,"dd MMM yy",syminfo.timezone),muted)
+    cell(0,10,mode,ink)
+    cell(1,10,"BASE "+str.tostring(dip)+"%",good)
+    cell(2,10,allowTrend ? "PULL "+str.tostring(floorDD)+"%" : "Pull off",#225395)
+    whyText = done ? yc : yp
+    cell(0,11,"Blocked by",ink)
+    cell(1,11,na(stamp) ? "No daily data" : str.replace_all(whyText,"  ","\n"),active ? good : warm)
+    cell(0,12,"Alerts",ink)
+    cell(1,12,dailyView ? "Daily close" : "Set on 1D",muted)

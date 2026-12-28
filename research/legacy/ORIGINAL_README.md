@@ -1,0 +1,26 @@
+# MACD V10 • Daily reversal lab
+
+Paper experiment for standard daily US stocks. The simple MACD control beat V10 in this sample. No edge established. This is a new rules-based experiment. The earlier research kit and fitted downside model were unavailable.
+
+## TradingView
+
+Paste all of MACD_V10.txt into a new Pine strategy. Save and add to a standard 1D chart with regular US hours and dividends off. Load several years before the first signal date. Use Settings → Inputs to switch between V10 and Plain MACD. Compare the same dates, costs and exits. Turn off one filter at a time to reproduce the two V10 variants. The strategy sizes a simulated order at 95% of a hypothetical single-symbol account. This is for comparing signals only. Pine has not been compiled or reconciled to the Python replay.
+
+BUY or STRONG marks the decision at the close. The simulated order targets the next open. A blue diamond upgrades an existing trade once and never adds shares. EXIT indicates a simulated exit. HOLD is a dashboard state. Optional yellow dots and orange triangles mark watch and early transitions only. For simulated fills use strategy order fills only with {{strategy.order.alert_message}} | {{ticker}} | {{strategy.order.price}}. The optional alert() channel is informational. No broker connection or live protection is provided.
+
+## Frozen defaults
+
+- At least 10% below the highest intraday high of 252 sessions. WATCH requires a negative but rising daily MACD histogram (12,26,9). EARLY adds a second rise and close above yesterday's high.
+- Entry requires the drawdown, two histogram increases, a close above yesterday's high, and a rising histogram on the last completed week. The daily histogram may already be positive. Prior weekly values are offset before mapping them to daily bars.
+- Risk screen requires ATR(14) at most 4% of price and either SPY above EMA200 or 20-session relative performance at least equal to SPY. These are hypotheses, never a calibrated probability. STRONG adds a positive histogram, price above EMA20 and weekly improvement. It does not change exposure.
+- First qualifying transition only. Ignore signals while long or on an exit bar. Require a new transition after exit. The stop is two signal-day ATRs below the actual fill, rounded to ticks. Skip distances at least as large as the signal close. Severe opening gaps can still make a stop ineffective.
+- Default time exit at session 63 close including entry day. Optional exit if the last two completed weekly histogram changes were negative, evaluated at each daily close. Immediate closing fills are an idealization. Plain MACD uses a bullish crossover with the same exit settings.
+
+## Independent daily study
+
+Run python checks.py data and python replay.py data from this folder with pandas and numpy. The data folder contains extensionless CSV inputs derived from cached Yahoo chart histories from prior MACD work. The replay also accepts the original extensionless uppercase Yahoo chart JSON files. SPY is only the benchmark. Forty stocks, no SOFI. Cutoff Dec 22, 2026 excludes the potentially incomplete final bar. Histories begin as early as Dec 2006. Each period starts flat. 2015 means 2015–21 and 2022 means 2022 through cutoff. These periods have already been examined. Neither is a pristine independent validation sample.
+
+- timing.csv summarizes events.csv. First non-overlapping signal per stock per horizon, next open through the Nth close with no stops. Breach means any intraday low at least 10% under entry. Control averages all other eligible dates for that stock, period, SPY trend and decline band (0/5/10/20/30/50% boundaries). Control dates may overlap. Excess is the mean paired difference. These descriptive results have no independence or significance guarantee.
+- execution.csv summarizes trades.csv. Separate stop simulation. Entries after exits require a fresh signal. Stops apply from entry day, including gaps at the lower open. Price tick assumed $0.01. Exclude signals without a complete possible holding window at each period end, including early stops in that window. TradingView can include those trades. Profit factor uses summed positive returns over absolute summed negative returns with equal notional. Returns are decimals, per trade, not portfolio growth. Costs 0.05% each side, no dividends, extra slippage, taxes or financing. No risk means the downside screen is disabled. V8 entries reconstruct Balanced alert logic with the original cooldown and common exits, not the original portfolio.
+- 2022 onward, 284 V10 events returned 1.61% on average over 63 sessions versus 3.27% for comparable dates. 47.18% breached. The screen-off variant breached 46.58%. Default stopped trades averaged 0.59% with a −4.60% median. The 252-day variant has very different market exposure and sample dates. Do not pick a winner by scanning this table.
+- The universe contains survivors. Results can be concentrated in correlated dates and a few winners. Cached data has not been independently reconciled with exchange records. Python tests cover gaps, same-day stops, re-entry, complete windows and historical signal stability on truncated inputs. No intraday or options test. Verify fill dates against TradingView and freeze rules before gathering new paper observations.

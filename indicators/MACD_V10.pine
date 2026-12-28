@@ -1,0 +1,86 @@
+//@version=6
+//@strategy_alert_message {{strategy.order.alert_message}} | {{ticker}} | {{strategy.order.price}}
+strategy("MACD V10 | Daily reversal lab", overlay=true, pyramiding=0, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=95, commission_type=strategy.commission.percent, commission_value=0.05, slippage=0, calc_on_every_tick=false, calc_on_order_fills=false, process_orders_on_close=false)
+if not (timeframe.isdaily and timeframe.multiplier == 1 and chart.is_standard)
+    runtime.error("Use standard 1D bars on a US equity or ETF.")
+mode = input.string("V10", "Entry rule", options=["V10","Plain MACD"])
+weekly = input.bool(true, "Require rising completed weekly histogram")
+guard = input.bool(true, "Use downside filter")
+bench = input.symbol("AMEX:SPY", "Benchmark")
+dip = input.float(10, "Minimum decline from 252-day high (%)", minval=0, maxval=95)
+cap = input.float(4, "Maximum ATR / close (%)", minval=0.1)
+term = input.int(63, "Sessions to hold", options=[21,63,126,252])
+fade = input.bool(false, "Exit after two weekly histogram declines")
+protect = input.bool(true, "Use fixed ATR stop")
+mult = input.float(2, "Stop distance in ATR", minval=0.1, maxval=10)
+start = input.time(timestamp("01 Jan 2022 00:00 +0000"), "First signal date")
+show = input.bool(false, "Show WATCH and EARLY transitions")
+panel = input.bool(true, "Show dashboard")
+
+completedWeeks() =>
+    [m, s, h] = ta.macd(close,12,26,9)
+    [h[1], h[2], h[3]]
+[w1,w2,w3] = request.security(syminfo.tickerid,"W",completedWeeks(),lookahead=barmerge.lookahead_on)
+[b,be,b20] = request.security(bench,"D",[close,ta.ema(close,200),close[20]],gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_off)
+[mLine,sLine,hist] = ta.macd(close,12,26,9)
+atr = ta.atr(14)
+ema20 = ta.ema(close,20)
+dd = 100 * (1 - close / ta.highest(high,252))
+ready = bar_index >= 251 and not na(w3) and not na(atr) and close > 0
+inDip = dd >= dip
+weekUp = w1 > w2
+weekDown = w1 < w2 and w2 < w3
+riskOK = not na(b20) and not na(b) and atr / close * 100 <= cap and (b > be or close / close[20] >= b / b20)
+rising = hist > hist[1] and hist[1] > hist[2]
+watch = ready and inDip and hist < 0 and hist > hist[1]
+early = watch and rising and close > high[1]
+setup = ready and inDip and rising and close > high[1] and (not weekly or weekUp) and (not guard or riskOK)
+cross = ta.crossover(mLine,sLine)
+plain = mode == "Plain MACD"
+trigger = plain ? ready and cross : setup and not setup[1]
+ticks = math.max(1, int(math.round(atr * mult / syminfo.mintick)))
+valid = not protect or ticks * syminfo.mintick < close
+held = strategy.position_size > 0
+closed = strategy.closedtrades > nz(strategy.closedtrades[1])
+enabled = barstate.isconfirmed and time >= start
+enter = enabled and trigger and not held and not closed and valid
+quality = hist > 0 and close > ema20 and weekUp
+var int distance = na
+var bool upgraded = false
+if enter
+    distance := ticks
+    upgraded := quality
+    strategy.entry("Long",strategy.long,alert_message="ENTRY")
+    if protect
+        strategy.exit("Stop","Long",loss=distance,alert_message="STOP")
+age = held ? bar_index - strategy.opentrades.entry_bar_index(0) + 1 : 0
+leave = held and (age >= term or (fade and weekDown))
+upgrade = held and not upgraded and quality and not leave and not plain
+if upgrade
+    upgraded := true
+    alert("Momentum upgrade only | " + syminfo.ticker,alert.freq_once_per_bar_close)
+if leave
+    strategy.cancel("Stop")
+    strategy.close("Long",immediately=true,alert_message="CLOSE")
+stopLevel = held and protect ? strategy.position_avg_price - distance * syminfo.mintick : na
+plot(stopLevel,"Simulated stop",color=color.red,style=plot.style_linebr)
+hint = enabled and show and not plain and not held and not closed and not enter
+plotshape(hint and watch and not watch[1] and not early,"Watch",shape.circle,location.belowbar,color.yellow,size=size.tiny)
+plotshape(hint and early and not early[1],"Early",shape.triangleup,location.belowbar,color.orange,size=size.tiny)
+plotshape(enter and (plain or not quality),"Buy setup",shape.labelup,location.belowbar,color.teal,text="BUY",textcolor=color.white,size=size.tiny)
+plotshape(enter and quality and not plain,"Strong setup",shape.labelup,location.belowbar,color.blue,text="STRONG",textcolor=color.white,size=size.tiny)
+plotshape(upgrade,"Upgrade only",shape.diamond,location.abovebar,color.blue,size=size.tiny)
+plotshape(closed,"Exit fill",shape.labeldown,location.abovebar,color.maroon,text="EXIT",textcolor=color.white,size=size.tiny)
+plot(enter ? 1 : 0,"Entry event",display=display.data_window)
+plot(dd,"Decline %",display=display.data_window)
+var table dash = table.new(position.top_right,2,5,border_width=1)
+row(int n,string k,string v,color bg) =>
+    table.cell(dash,0,n,k,text_color=color.silver,bgcolor=#101C2A,text_size=size.small)
+    table.cell(dash,1,n,v,text_color=color.white,bgcolor=bg,text_size=size.small)
+if panel and barstate.islast
+    state = not ready ? "WARMUP" : time < start ? "INACTIVE" : leave ? "CLOSE" : held ? "HOLD" : closed ? "EXIT" : enter ? "NEXT OPEN" : plain ? "WAIT" : early ? "EARLY" : watch ? "WATCH" : "WAIT"
+    row(0,mode,state,held or enter ? #087967 : #283E57)
+    row(1,"Off high",str.tostring(dd,"#.0")+"%",#283E57)
+    row(2,"Weekly",plain or not weekly ? "OFF" : weekUp ? "RISING" : "FLAT / DOWN",#283E57)
+    row(3,"Risk filter",plain or not guard ? "OFF" : riskOK ? "PASS" : "BLOCK",plain or not guard or riskOK ? #283E57 : #923B42)
+    row(4,"Sessions",str.tostring(age)+" / "+str.tostring(term),#283E57)
