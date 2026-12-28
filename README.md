@@ -1,4 +1,4 @@
-**# OpenQuant Research
+OpenQuant Research
 
 An open-source quantitative financial research framework in development, focused on systematic backtesting, multi-timeframe market analysis, and statistical strategy validation.
 
